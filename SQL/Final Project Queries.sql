@@ -187,6 +187,132 @@ GROUP BY order_state_category;
 
 
 
+--9) With the knowledge from the previous query , wich state has the highest proportion of customers for each seller. 
+
+
+   WITH customers_by_state AS (
+ SELECT customer_state ,COUNT(customer_id) AS customers_per_state
+ FROM customers 
+ GROUP BY customer_state),
+ 
+  sellers_by_state AS (
+ SELECT seller_state , COUNT(seller_id) AS sellers_per_state 
+ FROM sellers 
+ GROUP BY seller_state ) 
+
+
+ SELECT COALESCE(cbs.customer_state,sbs.seller_state) AS state , COALESCE(cbs.customers_per_state, 0) AS customers , COALESCE(sbs.sellers_per_state, 0) AS sellers , 
+ CASE 
+ WHEN sbs.sellers_per_state IS NULL AND cbs.customers_per_state IS NOT NULL THEN cbs.customers_per_state   
+ WHEN cbs.customers_per_state IS NULL THEN 0
+ ELSE CAST(cbs.customerS_per_state *1.00 / sbs.sellers_per_state AS DECIMAL(10,2)) 
+ END AS customers_Per_Seller, 
+
+ CASE 
+ WHEN cbs.customers_per_state IS NULL THEN 'No Customers'
+ WHEN cbs.customers_per_state <5 THEN 'Very Low'
+ WHEN cbs.customers_per_state <10 THEN 'Low'
+ WHEN cbs.customers_per_state <50 THEN 'Medium'
+WHEN cbs.customers_per_state <100 THEN 'High'
+ELSE 'Very High'
+END AS customer_qty_category
+ FROM customers_by_state cbs 
+ FULL OUTER JOIN sellers_by_state sbs ON cbs.customer_state = sbs.seller_state ; 
+
+
+
+
+
+
+
+
+
+
+
+--10) Now that we have the states with the best customer to seller ratio , we wanna analyse the states with atleast a meedium customer_qty_ and a customers_per_sellers of 3 or more or with a high or very high customer qty
+--we already know that overall the majority of sales come from the same state but , is it the case for this states , what are the best categories? etc .Lets go deeper and create a stored procedure that can be used 
+--In the future to do this analysis with wichever states has a good customer amount and ratio. 
+
+ DROP PROCEDURE IF EXISTS dbo.sales_analysis_per_state ;
+GO
+CREATE PROCEDURE dbo.sales_analysis_per_state 
+@state NVARCHAR(10) 
+AS 
+BEGIN 
+SELECT  COALESCE(c.customer_state,s.seller_state) AS state , COUNT(oi.order_item_id) AS amount_of_items_ordered , COUNT(DISTINCT oi.seller_id) AS amount_of_sellers , 
+CAST( COUNT(DISTINCT oi.order_item_id) *1.00 / COUNT(DISTINCT oi.seller_id) AS DECIMAL(10,2)) AS customers_per_seller , pc.product_category_name_english , SUM(oi.price) AS sales_total ,
+CAST(SUM(oi.price) *1.00 /  COUNT(DISTINCT oi.seller_id) AS DECIMAL(10,2)) AS sales_per_seller 
+FROM sellers s 
+INNER JOIN order_items oi ON oi.seller_id = s.seller_id 
+INNER JOIN products p ON p.product_id = oi.product_id 
+INNER JOIN orders o ON o.order_id = oi.order_id    
+INNER JOIN product_category pc ON pc.product_category_id = p.product_category_id 
+INNER JOIN customers c ON c.customer_id = o.customer_id
+WHERE COALESCE(c.customer_state,s.seller_state) = @state
+GROUP BY COALESCE(c.customer_state,s.seller_state),p.product_category_id ,pc.product_category_name_english
+HAVING CAST(SUM(oi.price) *1.00 /  COUNT(DISTINCT oi.seller_id) AS DECIMAL(10,2)) > 250 AND COUNT(DISTINCT oi.seller_id) > 2
+ORDER BY CAST(SUM(oi.price) *1.00 /  COUNT(DISTINCT oi.seller_id) AS DECIMAL(10,2)) DESC;
+END;
+
+
+EXEC dbo.sales_analysis_per_state @state = 'SP'       RJ  MG   DF   SP
+
+
+
+
+
+
+
+
+
+
+-- CUSTOMERS SATISFACTION 
+--11) Is any of this states and category combinations having a worse average review score than the others? 
+--This could be a good opportunity for sellers to open stores in those states due to the softer competition.
+
+
+SELECT  CONCAT(pc.product_category_name_english ,' in ', c.customer_state) AS category_state  , CAST(AVG(ore.review_score * 1.00) AS DECIMAL(10,2)) AS average_score
+FROM customers c
+INNER JOIN orders o ON c.customer_id = o.customer_id
+INNER JOIN order_reviews ore ON o.order_id = ore.order_id
+INNER JOIN order_items oi ON oi.order_id = o.order_id
+INNER JOIN products p ON p.product_id = oi.product_id
+INNER JOIN product_category pc ON pc.product_category_id = p.product_category_id
+GROUP BY c.customer_state, pc.product_category_name_english
+HAVING  CONCAT(pc.product_category_name_english ,' in ', c.customer_state) IN ('construction_tools_construction in SP','health_beauty in RJ','watches_gifts in SP')
+ORDER BY average_score ASC;
+
+--watches gifts and construction_tools_construction product categories in Sao Paulo have the overall lower satisfaction scores , meaning that this might be the best
+--business opportunities for sellers to open stores in those states and categories due to the softer competition and the high demand from customers. 
+
+
+
+
+
+
+
+
+--12)Does the shipping times affect the overall reviews of the customers? Is the shipment the number one priority to make the customers to change from the competition to our company?
+
+WITH score_shipment AS(
+SELECT SUM(freight_value) AS order_freight_value , o.order_estimated_delivery_date  , o.order_delivered_customer_date  , ore.review_score ,
+CASE
+WHEN  o.order_estimated_delivery_date > o.order_delivered_customer_date THEN 'late'
+ELSE 'on_time'
+END AS shipment_time_category  
+FROM order_items oi 
+INNER JOIN orders o ON o.order_id = oi.order_id 
+INNER JOIN order_reviews ore ON ore.order_id = o.order_id
+INNER JOIN customers c ON c.customer_id = o.customer_id 
+INNER JOIN sellers s ON s.seller_id = oi.seller_id   
+WHERE o.order_status = 'delivered' 
+GROUP BY o.order_id ,  o.order_delivered_customer_date  , ore.review_score ,o.order_estimated_delivery_date) 
+SELECT ss.shipment_time_category , CAST(AVG(ss.review_score * 1.00) AS DECIMAL(3,2)) AS avg_customer_rate 
+FROM score_shipment ss 
+GROUP BY ss.shipment_time_category;
+
+
+
 
 
 
